@@ -16,7 +16,7 @@ A small three-icon bar for Hunters on **WoW: Forever**: one button for your pet,
 - Picks food from your bags automatically, matching your pet's diet.
 - Uses your lowest-level food first, to save your better food.
 - Learns from refusals: if your pet won't eat something, Kennel skips it from then on.
-- Leaves food that gives a "Well Fed" buff for you (can be turned off in the options).
+- Leaves food that gives a buff (Well Fed, stats, mana regen and so on) for you to eat (can be turned off in the options).
 - Shows the food icon and how many you have; the tooltip lists every food your pet eats.
 - Or set a food yourself.
 

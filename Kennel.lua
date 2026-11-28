@@ -835,8 +835,9 @@ end
 local foodList = {} -- every food in your bags the pet will eat, best first
 local foodFrame
 
--- Food that gives a buff says "Well Fed" in its tooltip. Kennel reads the
--- tooltip of each food in your bags and leaves those for you to eat.
+-- Food that gives any buff (Well Fed, stats, mana regen, resistances...) is left
+-- for you to eat. Kennel reads the "Use:" line of each food's tooltip: plain food
+-- only restores health/mana over a few seconds; anything more is a buff.
 local buffFoodCache = {} -- itemID -> true (buff food) / false (plain food)
 local buffSkipped = {}   -- names of buff foods skipped in the last pick
 local scanTip
@@ -869,6 +870,33 @@ local function BagTooltipText(bag, slot)
     return table.concat(lines, "\n")
 end
 
+-- words and patterns that only appear when food does more than restore health/mana
+local BUFF_PATTERNS = {
+    "well fed", "increase", "also ", "gain", "become",
+    "for %d+ min", "for %d+ hour", "every %d+ sec",
+    "stamina", "spirit", "strength", "agility", "intellect",
+    "resist", "attack power", "spell", "damage", "critical", "crit ",
+    "dodge", "parry", "armor", "regenerat", "haste", "hit rating", "healing",
+}
+
+local function TextHasBuff(text)
+    local lower = text:lower()
+    -- only look at the "Use:" effect lines (skips the item name and flavour text)
+    local use = {}
+    for line in lower:gmatch("[^\n]+") do
+        if line:find("use:", 1, true) then use[#use + 1] = line end
+    end
+    if #use == 0 then
+        -- no "Use:" line found (or another language): fall back to the Well Fed check
+        return lower:find("well fed", 1, true) ~= nil
+    end
+    local effect = table.concat(use, " ")
+    for _, pat in ipairs(BUFF_PATTERNS) do
+        if effect:find(pat) then return true end
+    end
+    return false
+end
+
 -- true = buff food, false = plain food, nil = tooltip not loaded yet (try again later)
 local function IsBuffFood(id, bag, slot)
     if buffFoodCache[id] ~= nil then return buffFoodCache[id] end
@@ -880,7 +908,7 @@ local function IsBuffFood(id, bag, slot)
         buffFoodCache[id] = false
         return false
     end
-    local isBuff = text:lower():find("well fed", 1, true) ~= nil
+    local isBuff = TextHasBuff(text)
     buffFoodCache[id] = isBuff
     return isBuff
 end
@@ -1026,7 +1054,7 @@ local function CreateFood()
         end
         if KennelDB.skipBuffFood and #buffSkipped > 0 then
             GameTooltip:AddLine(" ")
-            GameTooltip:AddLine("Kept for you (Well Fed buff): " .. table.concat(buffSkipped, ", "), 1, 0.82, 0.4, true)
+            GameTooltip:AddLine("Kept for you (gives a buff): " .. table.concat(buffSkipped, ", "), 1, 0.82, 0.4, true)
         end
         GameTooltip:AddLine("Feed with a left click on the pet button.", 0.6, 0.6, 0.6, true)
         GameTooltip:Show()
@@ -1326,7 +1354,7 @@ local function BuildOptions()
     local useBtn = MakeButton(f, "Use", 44, useBoxFood)
     useBtn:SetPoint("LEFT", box, "RIGHT", 6, 0)
 
-    add(MakeCheck(f, "Don't feed foods that give a Well Fed buff", 16, -248,
+    add(MakeCheck(f, "Don't feed foods that give a buff", 16, -248,
         function() return KennelDB.skipBuffFood end,
         function(v) KennelDB.skipBuffFood = v; foodDirty = true end))
 
