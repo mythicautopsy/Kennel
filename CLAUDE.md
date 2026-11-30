@@ -27,7 +27,9 @@ auto-buy ammo at vendors and an options window. Released (no longer Beta).
   attributes in combat (queue for PLAYER_REGEN_ENABLED via `ApplyMacros`).
 - Setup steps run through `Try()` so one failure prints once instead of
   breaking the addon.
-- Food: lowest item level first; learn from refusals; skip any buff food (tooltip "Use:"
+- Food: kind guessed from the name (extra cooked-food words for Food & Drink
+  only); unknown-named Food & Drink that restores health is tried last;
+  lowest item level first; learn from refusals; skip any buff food (tooltip "Use:"
   line does more than restore health/mana) unless `skipBuffFood` is off. Ammo: bags + quiver,
   matching weapon type; auto-buy never exceeds money or bag space.
 - Not wanted: an Auto Shot bar.

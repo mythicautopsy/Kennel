@@ -775,7 +775,7 @@ local FOOD_WORDS = {
                "sausage", "wing", "wings", "leg", "kabob", "ham", "mutton", "pork", "loin",
                "sirloin", "shank", "liver", "snout", "chunk" },
     fish   = { "fish", "smallfish", "mightfish", "snapper", "salmon", "mackerel", "catfish", "sagefish",
-               "yellowtail", "eel", "grouper", "squid", "lobster", "crab", "clam", "trout", "bass",
+               "yellowtail", "eel", "grouper", "squid", "lobster", "crab", "clam", "clams", "trout", "bass",
                "cod", "filet", "fillet", "darter", "rockscale" },
     bread  = { "bread", "biscuit", "biscuits", "muffin", "muffins", "bun", "buns", "roll", "rolls",
                "cornbread", "pumpernickel", "croissant", "bagel" },
@@ -787,15 +787,32 @@ local FOOD_WORDS = {
                "shroom", "cap", "caps" },
 }
 
-local function FoodKind(name)
-    if not name then return nil end
-    local lower = " " .. name:lower() .. " "
-    for kind, words in pairs(FOOD_WORDS) do
+-- Animal and dish names. Only trusted for Food & Drink items: on trade goods they
+-- would also match things like "Wolf Pelt" or "Bear Hide".
+local COOKED_WORDS = {
+    meat = { "quail", "chicken", "goose", "turkey", "boar", "wolf", "bear", "raptor", "kodo",
+             "crocolisk", "strider", "turtle", "stag", "lion", "lynx", "gorilla", "spider",
+             "hyena", "buzzard", "basilisk", "chimaerok", "egg", "eggs", "omelet", "chili",
+             "stew", "meatloaf", "burger", "drumstick", "tenderloin", "brisket", "roast" },
+    fish = { "shrimp", "oyster", "mussel", "scallop", "chowder", "sushi", "fishsticks", "jellyfish" },
+    fungus = { "mold" },
+}
+
+local function MatchWords(lower, list)
+    for kind, words in pairs(list) do
         for _, w in ipairs(words) do
             if lower:find("%f[%a]" .. w .. "%f[%A]") then return kind end
         end
     end
     return nil
+end
+
+local function FoodKind(name, cooked)
+    if not name then return nil end
+    local lower = " " .. name:lower() .. " "
+    local kind = MatchWords(lower, FOOD_WORDS)
+    if kind or not cooked then return kind end
+    return MatchWords(lower, COOKED_WORDS)
 end
 
 local function ItemInfo(id)
@@ -838,7 +855,7 @@ local foodFrame
 -- Food that gives any buff (Well Fed, stats, mana regen, resistances...) is left
 -- for you to eat. Kennel reads the "Use:" line of each food's tooltip: plain food
 -- only restores health/mana over a few seconds; anything more is a buff.
-local buffFoodCache = {} -- itemID -> true (buff food) / false (plain food)
+local buffFoodCache = {} -- itemID -> { buff = bool, eats = bool } from its tooltip
 local buffSkipped = {}   -- names of buff foods skipped in the last pick
 local scanTip
 local tipTries = {}      -- itemID -> times the tooltip came back empty
@@ -879,6 +896,14 @@ local BUFF_PATTERNS = {
     "dodge", "parry", "armor", "regenerat", "haste", "hit rating", "healing",
 }
 
+local function UseLines(text)
+    local use = {}
+    for line in text:lower():gmatch("[^\n]+") do
+        if line:find("use:", 1, true) then use[#use + 1] = line end
+    end
+    return table.concat(use, " ")
+end
+
 local function TextHasBuff(text)
     local lower = text:lower()
     -- only look at the "Use:" effect lines (skips the item name and flavour text)
@@ -897,20 +922,21 @@ local function TextHasBuff(text)
     return false
 end
 
--- true = buff food, false = plain food, nil = tooltip not loaded yet (try again later)
-local function IsBuffFood(id, bag, slot)
+-- What a food's tooltip says: { buff = gives a buff, eats = its "Use:" restores health }
+-- Returns nil while the tooltip isn't loaded yet (try again later).
+local function FoodTooltip(id, bag, slot)
     if buffFoodCache[id] ~= nil then return buffFoodCache[id] end
     local text = BagTooltipText(bag, slot)
     if not text or text == "" then
-        -- not loaded yet: ask again a few times, then treat it as plain food
+        -- not loaded yet: ask again a few times, then give up and assume plain
         tipTries[id] = (tipTries[id] or 0) + 1
         if tipTries[id] < 4 then return nil end
-        buffFoodCache[id] = false
-        return false
+        text = ""
     end
-    local isBuff = TextHasBuff(text)
-    buffFoodCache[id] = isBuff
-    return isBuff
+    local info = { buff = text ~= "" and TextHasBuff(text) or false,
+                   eats = UseLines(text):find("health", 1, true) ~= nil }
+    buffFoodCache[id] = info
+    return info
 end
 
 local function PickFood()
@@ -932,22 +958,27 @@ local function PickFood()
                     if e then
                         e.count = e.count + (count or 1)
                     elseif e == nil then
-                        local name, _, _, itemLevel, _, _, _, _, _, _, _, classID = ItemInfo(id)
-                        local kind = FoodKind(name)
-                        -- food & drink (0) or cooking ingredients (7) only, of a kind the pet eats
-                        local ok = name and kind and (classID == 0 or classID == 7)
-                            and (not diet or diet[kind]) and not Refused(id)
-                        if ok and KennelDB.skipBuffFood then
-                            local buff = IsBuffFood(id, bag, slot)
-                            if buff == nil then
+                        local name, _, _, itemLevel, _, _, _, _, _, _, _, classID, subClassID = ItemInfo(id)
+                        -- Food & Drink (consumable 0, subclass 5) or cooking ingredients (trade goods 7)
+                        local isFood = classID == 0 and subClassID == 5
+                        local kind = FoodKind(name, isFood)
+                        local ok = name and (isFood or (classID == 7 and kind))
+                            and (not kind or not diet or diet[kind]) and not Refused(id)
+                        if ok and isFood then
+                            local tip = FoodTooltip(id, bag, slot)
+                            if tip == nil then
                                 ok, retry = false, true -- tooltip not ready: skip for now, look again soon
-                            elseif buff then
+                            elseif KennelDB.skipBuffFood and tip.buff then
                                 ok = false
                                 buffSkipped[#buffSkipped + 1] = name
+                            elseif not kind and not tip.eats then
+                                ok = false -- a drink, or nothing that restores health
                             end
                         end
                         if ok then
-                            e = { id = id, name = name, kind = kind, count = count or 1, level = itemLevel or 0, icon = icon }
+                            -- name gave no food kind: still worth a try; refusals are remembered
+                            e = { id = id, name = name, kind = kind or "unsure", guessed = not kind,
+                                  count = count or 1, level = itemLevel or 0, icon = icon }
                             seen[id] = e
                             list[#list + 1] = e
                         else
@@ -957,8 +988,10 @@ local function PickFood()
                 end
             end
         end
-        -- lowest-level food first (saves your better food); ties: the biggest stack
+        -- foods whose kind is known first, then lowest level (saves your better
+        -- food); ties: the biggest stack
         table.sort(list, function(x, y)
+            if x.guessed ~= y.guessed then return not x.guessed end
             if x.level ~= y.level then return x.level < y.level end
             return x.count > y.count
         end)
