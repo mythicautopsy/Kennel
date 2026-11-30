@@ -931,10 +931,12 @@ local function FoodTooltip(id, bag, slot)
         -- not loaded yet: ask again a few times, then give up and assume plain
         tipTries[id] = (tipTries[id] or 0) + 1
         if tipTries[id] < 4 then return nil end
-        text = ""
+        -- never readable: can't rule out a buff, so keep it back (safer than feeding it)
+        local info = { buff = true, eats = false, unread = true }
+        buffFoodCache[id] = info
+        return info
     end
-    local info = { buff = text ~= "" and TextHasBuff(text) or false,
-                   eats = UseLines(text):find("health", 1, true) ~= nil }
+    local info = { buff = TextHasBuff(text), eats = UseLines(text):find("health", 1, true) ~= nil }
     buffFoodCache[id] = info
     return info
 end
