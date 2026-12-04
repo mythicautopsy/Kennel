@@ -35,4 +35,5 @@ auto-buy ammo at vendors and an options window. Released (no longer Beta).
 - Not wanted: an Auto Shot bar.
 
 ## Slash: `/kennel`, `/kn` — opens options; help, food, buy, lock/unlock,
-spells, clicks, debug, show/hide, scale, reset.
+spells, clicks, debug, show/hide, scale, reset. `/kennel food why` explains
+which bag foods are used or skipped, and why.

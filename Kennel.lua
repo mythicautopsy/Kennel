@@ -841,13 +841,18 @@ local function PetKey()
 end
 
 -- has this pet refused this food before?
-local function Refused(id)
+-- why this pet won't eat an item, from earlier refusals (nil = no refusal on record)
+local function RefusedReason(id)
     local fam = KennelDB.refused and KennelDB.refused[PetKey()]
-    if fam and fam[id] then return true end
+    if fam and fam[id] then return "your pet refused it before (/kennel food forget to retry)" end
     local low = KennelDB.tooLow and KennelDB.tooLow[id]
-    if low and (UnitLevel("pet") or 0) >= low then return true end
-    return false
+    if low and (UnitLevel("pet") or 0) >= low then
+        return "too low level for your pet (refused at pet level " .. low .. ")"
+    end
+    return nil
 end
+
+local foodSkips = {} -- foods left out by the last pick: { name, id, why }
 
 local foodList = {} -- every food in your bags the pet will eat, best first
 local foodFrame
@@ -951,7 +956,7 @@ local function PickFood()
         local diet = PetDiet()
         local seen, list = {}, {}
         local retry = false
-        buffSkipped = {}
+        buffSkipped, foodSkips = {}, {}
         for bag = 0, (NUM_BAG_SLOTS or 4) do
             for slot = 1, BagSize(bag) do
                 local id, count, icon = BagSlot(bag, slot)
@@ -963,20 +968,34 @@ local function PickFood()
                         local name, _, _, itemLevel, _, _, _, _, _, _, _, classID, subClassID = ItemInfo(id)
                         -- Food & Drink (consumable 0, subclass 5) or cooking ingredients (trade goods 7)
                         local isFood = classID == 0 and subClassID == 5
-                        local kind = FoodKind(name, isFood)
-                        local ok = name and (isFood or (classID == 7 and kind))
-                            and (not kind or not diet or diet[kind]) and not Refused(id)
+                        local kind = FoodKind(name, isFood) or FoodKind(name, true)
+                        if not isFood and not (classID == 7 and FoodKind(name, false)) then kind = nil end
+                        local why -- reason a food-looking item is left out
+                        local ok = name and (isFood or kind) and true or false
+                        -- (strict words only, so "Wolf Pelt" or "Bear Hide" aren't listed)
+                        if not ok and name and FoodKind(name, false) then
+                            why = "not a food item (item category " .. tostring(classID) .. "/" .. tostring(subClassID) .. ")"
+                        end
+                        if ok and kind and diet and not diet[kind] then
+                            ok, why = false, "your pet doesn't eat " .. kind
+                        end
+                        if ok then
+                            local r = RefusedReason(id)
+                            if r then ok, why = false, r end
+                        end
                         if ok and isFood then
                             local tip = FoodTooltip(id, bag, slot)
                             if tip == nil then
                                 ok, retry = false, true -- tooltip not ready: skip for now, look again soon
                             elseif KennelDB.skipBuffFood and tip.buff then
                                 ok = false
+                                why = tip.unread and "couldn't read its tooltip, kept back in case it gives a buff" or "gives a buff"
                                 buffSkipped[#buffSkipped + 1] = name
                             elseif not kind and not tip.eats then
                                 ok = false -- a drink, or nothing that restores health
                             end
                         end
+                        if why then foodSkips[#foodSkips + 1] = { name = name, id = id, why = why } end
                         if ok then
                             -- name gave no food kind: still worth a try; refusals are remembered
                             e = { id = id, name = name, kind = kind or "unsure", guessed = not kind,
@@ -1087,9 +1106,16 @@ local function CreateFood()
                 GameTooltip:AddDoubleLine(e.name .. " (" .. e.kind .. ")", tostring(c), r, g, b, 1, 1, 1)
             end
         end
-        if KennelDB.skipBuffFood and #buffSkipped > 0 then
+        if #foodSkips > 0 then
             GameTooltip:AddLine(" ")
-            GameTooltip:AddLine("Kept for you (gives a buff): " .. table.concat(buffSkipped, ", "), 1, 0.82, 0.4, true)
+            GameTooltip:AddLine("Not used:", 1, 1, 1)
+            for i, e in ipairs(foodSkips) do
+                if i > 8 then
+                    GameTooltip:AddLine("... and " .. (#foodSkips - 8) .. " more: /kennel food why", 0.6, 0.6, 0.6)
+                    break
+                end
+                GameTooltip:AddLine(e.name .. ": " .. e.why, 1, 0.82, 0.4, true)
+            end
         end
         GameTooltip:AddLine("Feed with a left click on the pet button.", 0.6, 0.6, 0.6, true)
         GameTooltip:Show()
@@ -1123,7 +1149,7 @@ local function LearnFromError(msg)
     local tooLow = (SPELL_FAILED_FOOD_LOWLEVEL and msg == SPELL_FAILED_FOOD_LOWLEVEL)
         or (lower:find("food") and lower:find("level"))
     local wrong = (SPELL_FAILED_WRONG_PET_FOOD and msg == SPELL_FAILED_WRONG_PET_FOOD)
-        or (not tooLow and lower:find("food"))
+        or (not tooLow and lower:find("food") and (lower:find("like") or lower:find("eat")))
     local name = (autoFood and autoFood.id == lastFeedTry and autoFood.name) or ("item " .. lastFeedTry)
     if tooLow then
         KennelDB.tooLow = KennelDB.tooLow or {}
@@ -1486,6 +1512,7 @@ local function ShowHelp()
     print("  /kennel food auto         - pick food from your bags automatically (default)")
     print("  /kennel food <item name>  - always use this food instead")
     print("  /kennel food forget       - forget foods your pets refused")
+    print("  /kennel food why          - list each food in your bags and why it is or isn't used")
     print("  /kennel ammo <number>     - ammo count where the number turns red")
     print("  /kennel buy <number>|on|off - auto-buy ammo at vendors up to this amount")
     print("  /kennel lock | unlock     - hide/show the drag handle")
@@ -1526,6 +1553,19 @@ SlashCmdList["KENNEL"] = function(msg)
             KennelDB.food = ""
             foodDirty = true
             Print("food: picked automatically from your bags.")
+        elseif arg == "why" then
+            if not UnitExists("pet") then Print("call your pet first, so Kennel can check what it eats.") return end
+            Try("food", PickFood)
+            Print("pet: " .. tostring(UnitName("pet")) .. " (" .. tostring(PetKey()) .. ", level " .. tostring(UnitLevel("pet"))
+                .. ") eats: " .. tostring(GetPetFoodTypes and table.concat({ pcall(GetPetFoodTypes) }, ", ", 2) or "?"))
+            for i, e in ipairs(foodList) do
+                Print("|cff33ff33use|r " .. e.name .. " x" .. e.count .. " (" .. e.kind .. (e.guessed and ", not sure of kind" or "")
+                    .. ", item level " .. e.level .. ")" .. (i == 1 and " <- next feed" or ""))
+            end
+            for _, e in ipairs(foodSkips) do
+                Print("|cffff9933skip|r " .. e.name .. " (id " .. e.id .. "): " .. e.why)
+            end
+            if #foodList == 0 and #foodSkips == 0 then Print("no food found in your bags.") end
         elseif arg == "forget" then
             KennelDB.refused, KennelDB.tooLow = nil, nil
             foodDirty = true
