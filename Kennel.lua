@@ -10,6 +10,7 @@ local defaults = {
     lowFood = 5,
     autoBuyAmmo = true,
     skipBuffFood = true,
+    showTimers = true,
     ammoTarget = 1000,
     locked = false,
     shown = true,
@@ -1171,6 +1172,293 @@ end
 ---------------------------------------------------------------------
 -- bar frame, layout, slash commands
 ---------------------------------------------------------------------
+---------------------------------------------------------------------
+-- Beast Mastery timers: your two hawks and your sting
+---------------------------------------------------------------------
+-- Shown only if you know Summon Hawk (a Beast Mastery talent).
+-- Forever hides most combat data from addons (the "secrets" from Midnight),
+-- so the timers start from your own casts:
+--   Summon Hawk  -> an 18 sec countdown on the next free hawk icon (or the
+--                   one about to run out, since only 2 hawks can be out)
+--   a sting      -> its duration on the sting icon, for the target you cast it on
+-- Viper Sting's cooldown is drawn as a sweep on the sting icon; the game can
+-- draw that sweep even while it hides the numbers from addons.
+local HAWK_NAME = "Summon Hawk"
+local STINGS = { ["Serpent Sting"] = 15, ["Viper Sting"] = 8, ["Scorpid Sting"] = 20 }
+local HAWK_ICON = "Interface\\Icons\\Ability_Hunter_Pet_Owl"
+local STING_ICON = "Interface\\Icons\\Ability_Hunter_Quickshot"
+local ROUND_MASK = "Interface\\CharacterFrame\\TempPortraitAlphaMask"
+
+local tracker      -- frame with the 3 timer icons, below the bar
+local trackerInfo = { hawkKnown = false, hawkIcon = nil, hawkDur = 18, viperID = nil,
+                      casts = 0, secretCasts = 0, lastCast = nil }
+local hawkTimers = { {}, {} } -- [1], [2] = { start, dur }
+local stingTimer              -- { name, start, dur, guid, icon }
+
+local function IsSecret(v)
+    return issecretvalue and issecretvalue(v) or false
+end
+
+-- the last "N sec" in a spell's description is its duration
+local function SpellDuration(name, fallback)
+    if C_Spell and C_Spell.GetSpellDescription then
+        local ok, desc = pcall(C_Spell.GetSpellDescription, name)
+        if ok and type(desc) == "string" and not IsSecret(desc) then
+            local last
+            for n in desc:gmatch("(%d+%.?%d*) sec") do last = tonumber(n) end
+            if last and last >= 3 and last <= 120 then return last end
+        end
+    end
+    return fallback
+end
+
+local function FindTrackerSpells()
+    trackerInfo.hawkKnown, trackerInfo.viperID = false, nil
+    for i = 1, 400 do
+        local name = SpellBookName(i)
+        if name == HAWK_NAME then
+            trackerInfo.hawkKnown = true
+            trackerInfo.hawkIcon = SpellBookIcon(i)
+        elseif name == "Viper Sting" then
+            trackerInfo.viperID = SpellBookID(i)
+        end
+    end
+    trackerInfo.hawkDur = SpellDuration(HAWK_NAME, 18)
+end
+
+local function MakeTimerIcon(parent, index, round, onEnter)
+    local f = CreateFrame("Frame", nil, parent)
+    f:SetSize(SIZE, SIZE)
+    f:SetPoint("TOPLEFT", parent, "TOPLEFT", (index - 1) * (SIZE + GAP), 0)
+    f:EnableMouse(true)
+
+    f.back = f:CreateTexture(nil, "BACKGROUND")
+    f.back:SetAllPoints()
+    f.back:SetColorTexture(0, 0, 0, 0.6)
+    f.icon = f:CreateTexture(nil, "ARTWORK")
+    f.icon:SetAllPoints()
+    f.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+
+    f.cd = CreateFrame("Cooldown", nil, f, "CooldownFrameTemplate")
+    f.cd:SetAllPoints()
+    f.cd:SetDrawEdge(false)
+    if f.cd.SetHideCountdownNumbers then f.cd:SetHideCountdownNumbers(true) end
+
+    if round then
+        pcall(function()
+            local mask = f:CreateMaskTexture()
+            mask:SetTexture(ROUND_MASK, "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+            mask:SetAllPoints(f)
+            f.icon:AddMaskTexture(mask)
+            f.back:AddMaskTexture(mask)
+            f.cd:SetSwipeTexture(ROUND_MASK)
+            f.cd:SetUseCircularEdge(true)
+        end)
+    end
+
+    -- countdown number on its own layer, above the cooldown sweep
+    f.top = CreateFrame("Frame", nil, f)
+    f.top:SetAllPoints()
+    f.top:SetFrameLevel(f.cd:GetFrameLevel() + 2)
+    f.text = f.top:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    f.text:SetPoint("CENTER", 0, 0)
+
+    f:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_TOP")
+        onEnter(self)
+        GameTooltip:Show()
+    end)
+    f:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    return f
+end
+
+local function TimeText(f, left)
+    f.text:SetText(string.format("%d", math.ceil(left)))
+    if left <= 5 then f.text:SetTextColor(1, 0.3, 0.3) else f.text:SetTextColor(1, 1, 1) end
+end
+
+local function UpdateViperCooldown()
+    local f = tracker and tracker.sting
+    local id = trackerInfo.viperID
+    if not f or not id then return end
+    -- 1) duration object: works even while the game hides the numbers
+    if C_Spell and C_Spell.GetSpellCooldownDuration and f.cd.SetCooldownFromDurationObject then
+        local ok, d = pcall(C_Spell.GetSpellCooldownDuration, id)
+        if ok and d then
+            local okInfo, info = pcall(C_Spell.GetSpellCooldown, id)
+            if okInfo and type(info) == "table" and not IsSecret(info.isOnGCD) and info.isOnGCD == true then
+                f.cd:Clear() -- only the global cooldown: don't flash the sweep
+                return
+            end
+            if pcall(f.cd.SetCooldownFromDurationObject, f.cd, d) then return end
+        end
+    end
+    -- 2) plain numbers (out of combat, or older clients)
+    local start, dur
+    if C_Spell and C_Spell.GetSpellCooldown then
+        local ok, info = pcall(C_Spell.GetSpellCooldown, id)
+        if ok and type(info) == "table" then start, dur = info.startTime, info.duration end
+    elseif GetSpellCooldown then
+        local ok, s1, d1 = pcall(GetSpellCooldown, id)
+        if ok then start, dur = s1, d1 end
+    end
+    if start and dur and not IsSecret(start) and not IsSecret(dur) then
+        if dur > 1.6 then f.cd:SetCooldown(start, dur) else f.cd:Clear() end
+    end
+end
+
+local function UpdateTracker()
+    if not tracker or not tracker:IsShown() then return end
+    local now = GetTime()
+    for i = 1, 2 do
+        local f, t = tracker.hawks[i], hawkTimers[i]
+        SetIcon(f.icon, trackerInfo.hawkIcon, SpellIcon(HAWK_NAME), HAWK_ICON)
+        if t.start and now < t.start + t.dur then
+            f.icon:SetDesaturated(false)
+            f.icon:SetAlpha(1)
+            TimeText(f, t.start + t.dur - now)
+        else
+            hawkTimers[i] = {}
+            f.icon:SetDesaturated(true)
+            f.icon:SetAlpha(0.5)
+            f.text:SetText("")
+        end
+    end
+
+    local f = tracker.sting
+    local st = stingTimer
+    local show = st and now < st.start + st.dur
+    if show and st.guid then
+        -- only for the target you stung (if the game lets us tell targets apart)
+        local g = UnitGUID("target")
+        if g and not IsSecret(g) and g ~= st.guid then show = false end
+    end
+    if show then
+        SetIcon(f.icon, st.icon, STING_ICON)
+        f.icon:SetDesaturated(false)
+        f.icon:SetAlpha(1)
+        TimeText(f, st.start + st.dur - now)
+    else
+        if st and now >= st.start + st.dur then stingTimer = nil end
+        SetIcon(f.icon, (st and st.icon) or SpellIcon("Serpent Sting"), STING_ICON)
+        f.icon:SetDesaturated(true)
+        f.icon:SetAlpha(0.5)
+        f.text:SetText("")
+    end
+end
+
+local function OnPlayerCast(spellID)
+    trackerInfo.casts = trackerInfo.casts + 1
+    if IsSecret(spellID) then
+        trackerInfo.secretCasts = trackerInfo.secretCasts + 1
+        return
+    end
+    local name = SpellNameByID(spellID)
+    if not name or IsSecret(name) then return end
+    local now = GetTime()
+    if name == HAWK_NAME then
+        trackerInfo.lastCast = name
+        -- a free hawk icon, else the hawk that runs out first (only 2 can be out)
+        local slot
+        for i = 1, 2 do
+            local t = hawkTimers[i]
+            if not t.start or now >= t.start + t.dur then slot = i break end
+        end
+        if not slot then
+            slot = (hawkTimers[1].start + hawkTimers[1].dur <= hawkTimers[2].start + hawkTimers[2].dur) and 1 or 2
+        end
+        hawkTimers[slot] = { start = now, dur = trackerInfo.hawkDur }
+        if tracker then
+            tracker.hawks[slot].cd:SetReverse(true)
+            tracker.hawks[slot].cd:SetCooldown(now, trackerInfo.hawkDur)
+        end
+    elseif STINGS[name] then
+        trackerInfo.lastCast = name
+        local guid = UnitGUID("target")
+        if IsSecret(guid) then guid = nil end
+        -- only one sting per hunter per target: a new one replaces the old
+        stingTimer = { name = name, start = now, dur = SpellDuration(name, STINGS[name]),
+                       guid = guid, icon = SpellIcon(name) }
+        if name == "Viper Sting" then C_Timer.After(0.2, function() Try("viper cooldown", UpdateViperCooldown) end) end
+    end
+    Try("timers", UpdateTracker)
+end
+
+-- show the timers only for Beast Mastery (you know Summon Hawk) and if turned on
+local function RefreshTracker()
+    if not tracker then return end
+    FindTrackerSpells()
+    tracker:SetShown(KennelDB.showTimers and trackerInfo.hawkKnown)
+    UpdateViperCooldown()
+    UpdateTracker()
+end
+
+local function CreateTracker()
+    tracker = CreateFrame("Frame", nil, bar)
+    tracker:SetSize(SIZE * 3 + GAP * 2, SIZE)
+    tracker:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -GAP)
+    tracker.hawks = {}
+    for i = 1, 2 do
+        tracker.hawks[i] = MakeTimerIcon(tracker, i, true, function()
+            GameTooltip:AddLine("Hawk " .. i, 1, 1, 1)
+            local t = hawkTimers[i]
+            if t.start then
+                GameTooltip:AddLine(string.format("%d sec left", math.ceil(t.start + t.dur - GetTime())), 0.8, 0.8, 0.8)
+            else
+                GameTooltip:AddLine("Not out. Summon Hawk to send one.", 0.8, 0.8, 0.8)
+            end
+            GameTooltip:AddLine("Counts " .. trackerInfo.hawkDur .. " sec from when you cast Summon Hawk.", 0.6, 0.6, 0.6, true)
+        end)
+    end
+    tracker.sting = MakeTimerIcon(tracker, 3, false, function()
+        GameTooltip:AddLine("Sting", 1, 1, 1)
+        local st = stingTimer
+        if st and GetTime() < st.start + st.dur then
+            GameTooltip:AddLine(st.name .. string.format(": %d sec left", math.ceil(st.start + st.dur - GetTime())), 0.8, 0.8, 0.8)
+        else
+            GameTooltip:AddLine("No sting running on your target.", 0.8, 0.8, 0.8)
+        end
+        GameTooltip:AddLine("The number counts down the sting you last cast on this target.", 0.6, 0.6, 0.6, true)
+        if trackerInfo.viperID then
+            GameTooltip:AddLine("The dark sweep is Viper Sting's cooldown.", 0.6, 0.6, 0.6, true)
+        end
+    end)
+
+    local elapsed = 0
+    tracker:SetScript("OnUpdate", function(_, dt)
+        elapsed = elapsed + dt
+        if elapsed >= 0.1 then
+            elapsed = 0
+            Try("timers", UpdateTracker)
+        end
+    end)
+
+    local ev = CreateFrame("Frame")
+    if ev.RegisterUnitEvent then
+        pcall(ev.RegisterUnitEvent, ev, "UNIT_SPELLCAST_SUCCEEDED", "player")
+    else
+        pcall(ev.RegisterEvent, ev, "UNIT_SPELLCAST_SUCCEEDED")
+    end
+    for _, e in ipairs({ "SPELLS_CHANGED", "SPELL_UPDATE_COOLDOWN", "PLAYER_TARGET_CHANGED", "PLAYER_DEAD" }) do
+        pcall(ev.RegisterEvent, ev, e)
+    end
+    ev:SetScript("OnEvent", function(_, event, unit, _, spellID)
+        if event == "UNIT_SPELLCAST_SUCCEEDED" then
+            if unit == "player" then Try("timers", OnPlayerCast, spellID) end
+        elseif event == "SPELLS_CHANGED" then
+            Try("timers", RefreshTracker)
+        elseif event == "SPELL_UPDATE_COOLDOWN" then
+            Try("viper cooldown", UpdateViperCooldown)
+        elseif event == "PLAYER_DEAD" then
+            hawkTimers, stingTimer = { {}, {} }, nil
+            Try("timers", UpdateTracker)
+        else
+            Try("timers", UpdateTracker)
+        end
+    end)
+    RefreshTracker()
+end
+
 local function ApplyLayout()
     if InCombatLockdown() then
         bar.pendingLayout = true
@@ -1219,6 +1507,7 @@ local function BuildBar()
     CreatePetButton()
     CreateFood()
     CreateAmmo()
+    Try("timers", CreateTracker)
 
     -- light refresh in case an event is missed
     local elapsed = 0
@@ -1320,7 +1609,7 @@ end
 
 local function BuildOptions()
     local f = CreateFrame("Frame", "KennelOptions", UIParent)
-    f:SetSize(400, 586)
+    f:SetSize(400, 638)
     f:SetPoint("CENTER")
     f:SetFrameStrata("DIALOG")
     f:SetClampedToScreen(true)
@@ -1453,12 +1742,17 @@ local function BuildOptions()
         function() return KennelDB.ammoTarget or 1000 end,
         function(v) KennelDB.ammoTarget = v end))
 
-    heading("Troubleshooting", -522)
-    add(MakeCheck(f, "Show clicks in chat", 16, -538,
+    heading("Hawks and stings (Beast Mastery)", -522)
+    add(MakeCheck(f, "Show timers for your 2 hawks and your sting", 16, -538,
+        function() return KennelDB.showTimers end,
+        function(v) KennelDB.showTimers = v; Try("timers", RefreshTracker) end))
+
+    heading("Troubleshooting", -574)
+    add(MakeCheck(f, "Show clicks in chat", 16, -590,
         function() return KennelDB.showClicks end,
         function(v) KennelDB.showClicks = v or nil end))
     local spellsBtn = MakeButton(f, "Check pet spells", 130, function() SlashCmdList["KENNEL"]("spells") end)
-    spellsBtn:SetPoint("TOPRIGHT", -16, -540)
+    spellsBtn:SetPoint("TOPRIGHT", -16, -592)
 
     options = f
     options.foodBox = box
@@ -1522,6 +1816,7 @@ local function ShowHelp()
     print("  /kennel spells            - check the pet spells were found")
     print("  /kennel debug             - print details to send when something is wrong")
     print("  /kennel clicks            - show in chat what each click does (on/off)")
+    print("  /kennel timers [on|off]   - hawk and sting timers (Beast Mastery); no word = status")
     print("  /kennel                   - open the options window")
     print("Short form: /kn. Keybinds: Esc > Key Bindings > Kennel.")
 end
@@ -1604,6 +1899,18 @@ SlashCmdList["KENNEL"] = function(msg)
                 Print("call slot " .. slot .. ": id " .. id .. " = " .. tostring(SpellNameByID(id)))
             end
         end
+    elseif cmd == "timers" then
+        local arg = rest:lower()
+        if arg == "on" or arg == "off" then
+            KennelDB.showTimers = (arg == "on")
+            Try("timers", RefreshTracker)
+        end
+        Try("timers", FindTrackerSpells)
+        Print("hawk and sting timers: " .. (KennelDB.showTimers and "on" or "off")
+            .. " | Summon Hawk known (Beast Mastery): " .. tostring(trackerInfo.hawkKnown)
+            .. " | hawk lasts " .. tostring(trackerInfo.hawkDur) .. " sec | Viper Sting id " .. tostring(trackerInfo.viperID))
+        Print("casts seen: " .. trackerInfo.casts .. " (hidden by the game: " .. trackerInfo.secretCasts
+            .. ") | last tracked: " .. tostring(trackerInfo.lastCast))
     elseif cmd == "clicks" then
         KennelDB.showClicks = not KennelDB.showClicks
         Print("click messages " .. (KennelDB.showClicks and "on: click the pet button and watch chat" or "off"))

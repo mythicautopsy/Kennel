@@ -25,6 +25,11 @@ A small three-icon bar for Hunters on **WoW: Forever**: one button for your pet,
 - Turns red when you run low, or when your ammo doesn't fit your weapon (arrows with a gun).
 - **Auto-buy:** at a vendor, buys the highest-level ammo you can use, up to the amount you set. Never spends more than you have or buys more than fits in your bags.
 
+**Beast Mastery: hawks and stings**
+- Two round icons count down your two hawks (18 sec each from Summon Hawk), so you know when to send a new one.
+- A sting icon counts down the sting you last cast on your target, with Viper Sting's cooldown shown as a sweep.
+- Only shown if you know Summon Hawk; turn it off in the options or with `/kennel timers off`.
+
 **Options window**
 Type `/kennel` (or right-click the bar's drag handle) to change everything: show/lock/size the bar, food mode, warning levels, auto-buy amount.
 
