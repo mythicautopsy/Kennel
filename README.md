@@ -29,6 +29,7 @@ A small three-icon bar for Hunters on **WoW: Forever**: one button for your pet,
 - Two round icons count down your two hawks (18 sec each from Summon Hawk), so you know when to send a new one.
 - A sting icon counts down the sting you last cast on your target, with Viper Sting's cooldown shown as a sweep.
 - Only shown if you know Summon Hawk; turn it off in the options or with `/kennel timers off`.
+- Keep them under the bar, or separate them and drag them anywhere (`/kennel timers detach`).
 
 **Options window**
 Type `/kennel` (or right-click the bar's drag handle) to change everything: show/lock/size the bar, food mode, warning levels, auto-buy amount.

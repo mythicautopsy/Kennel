@@ -11,6 +11,8 @@ local defaults = {
     autoBuyAmmo = true,
     skipBuffFood = true,
     showTimers = true,
+    timersDetached = false,
+    tpoint = "CENTER", tx = 0, ty = -260,
     ammoTarget = 1000,
     locked = false,
     shown = true,
@@ -1384,19 +1386,66 @@ local function OnPlayerCast(spellID)
     Try("timers", UpdateTracker)
 end
 
+-- Place the timer row: under the bar, or on its own where you dragged it.
+-- It follows the bar's size, lock and show/hide either way.
+local function TrackerLayout()
+    if not tracker then return end
+    tracker:ClearAllPoints()
+    if KennelDB.timersDetached then
+        tracker:SetParent(UIParent)
+        tracker:SetScale(KennelDB.scale or 1)
+        tracker:SetPoint(KennelDB.tpoint or "CENTER", UIParent, KennelDB.tpoint or "CENTER", KennelDB.tx or 0, KennelDB.ty or -260)
+    else
+        tracker:SetParent(bar)
+        tracker:SetScale(1) -- inherits the bar's size from the bar
+        tracker:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -GAP)
+    end
+    tracker.handle:SetShown(KennelDB.timersDetached and not KennelDB.locked)
+    tracker:SetShown(KennelDB.showTimers and trackerInfo.hawkKnown and KennelDB.shown and true or false)
+end
+
 -- show the timers only for Beast Mastery (you know Summon Hawk) and if turned on
 local function RefreshTracker()
     if not tracker then return end
     FindTrackerSpells()
-    tracker:SetShown(KennelDB.showTimers and trackerInfo.hawkKnown)
+    TrackerLayout()
     UpdateViperCooldown()
     UpdateTracker()
 end
 
 local function CreateTracker()
-    tracker = CreateFrame("Frame", nil, bar)
+    tracker = CreateFrame("Frame", "KennelTimers", bar)
     tracker:SetSize(SIZE * 3 + GAP * 2, SIZE)
     tracker:SetPoint("TOPLEFT", bar, "BOTTOMLEFT", 0, -GAP)
+    tracker:SetMovable(true)
+    tracker:SetClampedToScreen(true)
+
+    -- drag handle, only when detached and not locked
+    local h = CreateFrame("Frame", nil, tracker)
+    h:SetPoint("BOTTOMLEFT", tracker, "TOPLEFT", 0, 2)
+    h:SetPoint("BOTTOMRIGHT", tracker, "TOPRIGHT", 0, 2)
+    h:SetHeight(12)
+    h:EnableMouse(true)
+    h:RegisterForDrag("LeftButton")
+    local hbg = h:CreateTexture(nil, "BACKGROUND")
+    hbg:SetAllPoints()
+    hbg:SetColorTexture(0.2, 0.8, 0.4, 0.6)
+    local hl = h:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    hl:SetPoint("CENTER")
+    hl:SetText("drag timers  |  right-click: options")
+    h:SetScript("OnMouseUp", function(_, button)
+        if button == "RightButton" then ToggleOptions() end
+    end)
+    h:SetScript("OnDragStart", function() tracker:StartMoving() end)
+    h:SetScript("OnDragStop", function()
+        tracker:StopMovingOrSizing()
+        tracker:SetUserPlaced(false)
+        local point, _, _, x, y = tracker:GetPoint()
+        KennelDB.tpoint, KennelDB.tx, KennelDB.ty = point, x, y
+    end)
+    h:Hide()
+    tracker.handle = h
+
     tracker.hawks = {}
     for i = 1, 2 do
         tracker.hawks[i] = MakeTimerIcon(tracker, i, true, function()
@@ -1470,6 +1519,7 @@ local function ApplyLayout()
     bar:SetScale(KennelDB.scale)
     bar.handle:SetShown(not KennelDB.locked)
     bar:SetShown(KennelDB.shown)
+    Try("timers", TrackerLayout)
 end
 
 local function BuildBar()
@@ -1609,7 +1659,7 @@ end
 
 local function BuildOptions()
     local f = CreateFrame("Frame", "KennelOptions", UIParent)
-    f:SetSize(400, 638)
+    f:SetSize(400, 664)
     f:SetPoint("CENTER")
     f:SetFrameStrata("DIALOG")
     f:SetClampedToScreen(true)
@@ -1668,6 +1718,7 @@ local function BuildOptions()
         function(v) KennelDB.scale = v; ApplyLayout() end))
     local resetPos = MakeButton(f, "Reset position", 120, function()
         KennelDB.point, KennelDB.x, KennelDB.y = defaults.point, defaults.x, defaults.y
+        KennelDB.tpoint, KennelDB.tx, KennelDB.ty = defaults.tpoint, defaults.tx, defaults.ty
         ApplyLayout()
     end)
     resetPos:SetPoint("TOPRIGHT", -16, -64)
@@ -1746,13 +1797,33 @@ local function BuildOptions()
     add(MakeCheck(f, "Show timers for your 2 hawks and your sting", 16, -538,
         function() return KennelDB.showTimers end,
         function(v) KennelDB.showTimers = v; Try("timers", RefreshTracker) end))
+    add(MakeCheck(f, "Separate from the bar (drag to move)", 16, -564,
+        function() return KennelDB.timersDetached end,
+        function(v)
+            if not v then
+                KennelDB.timersDetached = false
+            else
+                -- start right where the row is now, so it doesn't jump
+                KennelDB.timersDetached = true
+                if tracker and tracker:GetLeft() then
+                    local scale = tracker:GetEffectiveScale() / UIParent:GetEffectiveScale()
+                    local cx = (tracker:GetLeft() + tracker:GetWidth() / 2) * scale
+                    local cy = (tracker:GetBottom() + tracker:GetHeight() / 2) * scale
+                    local ux, uy = UIParent:GetCenter()
+                    KennelDB.tpoint = "CENTER"
+                    KennelDB.tx = (cx - ux) / (KennelDB.scale or 1)
+                    KennelDB.ty = (cy - uy) / (KennelDB.scale or 1)
+                end
+            end
+            Try("timers", TrackerLayout)
+        end))
 
-    heading("Troubleshooting", -574)
-    add(MakeCheck(f, "Show clicks in chat", 16, -590,
+    heading("Troubleshooting", -600)
+    add(MakeCheck(f, "Show clicks in chat", 16, -616,
         function() return KennelDB.showClicks end,
         function(v) KennelDB.showClicks = v or nil end))
     local spellsBtn = MakeButton(f, "Check pet spells", 130, function() SlashCmdList["KENNEL"]("spells") end)
-    spellsBtn:SetPoint("TOPRIGHT", -16, -592)
+    spellsBtn:SetPoint("TOPRIGHT", -16, -618)
 
     options = f
     options.foodBox = box
@@ -1817,6 +1888,7 @@ local function ShowHelp()
     print("  /kennel debug             - print details to send when something is wrong")
     print("  /kennel clicks            - show in chat what each click does (on/off)")
     print("  /kennel timers [on|off]   - hawk and sting timers (Beast Mastery); no word = status")
+    print("  /kennel timers detach|attach - move the timers on their own, or back under the bar")
     print("  /kennel                   - open the options window")
     print("Short form: /kn. Keybinds: Esc > Key Bindings > Kennel.")
 end
@@ -1904,6 +1976,10 @@ SlashCmdList["KENNEL"] = function(msg)
         if arg == "on" or arg == "off" then
             KennelDB.showTimers = (arg == "on")
             Try("timers", RefreshTracker)
+        elseif arg == "detach" or arg == "attach" then
+            KennelDB.timersDetached = (arg == "detach")
+            Try("timers", TrackerLayout)
+            Print(arg == "detach" and "timers detached: drag the green handle to move them." or "timers back under the bar.")
         end
         Try("timers", FindTrackerSpells)
         Print("hawk and sting timers: " .. (KennelDB.showTimers and "on" or "off")

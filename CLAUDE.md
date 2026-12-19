@@ -16,7 +16,8 @@ it with 2 hawk timers and a sting timer (+ Viper Sting cooldown sweep). Released
 
 ## SavedVariables `KennelDB`
 - From `defaults`: food, lowAmmo (200), lowFood (5), autoBuyAmmo, ammoTarget
-  (1000), skipBuffFood (true), showTimers (true), locked, shown, scale, point/x/y.
+  (1000), skipBuffFood (true), showTimers (true), timersDetached (false),
+  tpoint/tx/ty, locked, shown, scale, point/x/y.
 - Also: `petDead`, `lastPet`, `refused[family]`, `tooLow`.
 
 ## Behaviour to keep
