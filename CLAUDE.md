@@ -18,7 +18,7 @@ it with 2 hawk timers and a sting timer (+ Viper Sting cooldown sweep). Released
 - From `defaults`: food, lowAmmo (200), lowFood (5), autoBuyAmmo, ammoTarget
   (1000), skipBuffFood (true), showTimers (true), timersDetached (false),
   tpoint/tx/ty, locked, shown, scale, point/x/y.
-- Also: `petDead`, `lastPet`, `refused[family]`, `tooLow`.
+- Also: `petDead`, `lastPet`, `refused[family]`, `refusedKinds[family]`, `tooLow`.
 
 ## Behaviour to keep
 - Call / revive / feed on the pet button works in game. Forever's spellbook
@@ -31,7 +31,8 @@ it with 2 hawk timers and a sting timer (+ Viper Sting cooldown sweep). Released
   breaking the addon.
 - Food: kind guessed from the name (extra cooked-food words for Food & Drink
   only); unknown-named Food & Drink that restores health is tried last;
-  lowest item level first; learn from refusals; skip any buff food (tooltip "Use:"
+  diet from GetPetFoodTypes, else the built-in FAMILY_DIET list (Forever
+  doesn't return diets), minus refused kinds; lowest item level first; learn from refusals; skip any buff food (tooltip "Use:"
   line does more than restore health/mana) unless `skipBuffFood` is off. Ammo: bags + quiver,
   matching weapon type; auto-buy never exceeds money or bag space.
 - Hawk/sting timers start from the player's own casts (UNIT_SPELLCAST_SUCCEEDED),

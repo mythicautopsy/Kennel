@@ -825,18 +825,62 @@ local function ItemInfo(id)
 end
 
 -- which food kinds does the current pet eat? nil = the game won't say (then every kind is tried)
+-- What each pet family eats in Classic. Used when the game won't say
+-- (Forever doesn't seem to give addons the pet's diet).
+local FAMILY_DIET = {
+    ["Bat"] = "fruit fungus",
+    ["Bear"] = "bread cheese fish fruit fungus meat",
+    ["Boar"] = "bread cheese fish fruit fungus meat",
+    ["Carrion Bird"] = "fish meat",
+    ["Cat"] = "fish meat",
+    ["Crab"] = "bread fish fruit fungus",
+    ["Crocolisk"] = "fish meat",
+    ["Gorilla"] = "fruit fungus",
+    ["Hyena"] = "fruit meat",
+    ["Owl"] = "meat",
+    ["Raptor"] = "meat",
+    ["Scorpid"] = "meat",
+    ["Spider"] = "meat",
+    ["Tallstrider"] = "cheese fruit fungus",
+    ["Turtle"] = "fish fruit fungus",
+    ["Wind Serpent"] = "bread cheese fish",
+    ["Wolf"] = "meat",
+}
+
+local function PetFamily()
+    local fam = UnitCreatureFamily and UnitCreatureFamily("pet")
+    if fam and not (issecretvalue and issecretvalue(fam)) then return fam end
+    return nil
+end
+
+-- which food kinds does the current pet eat, and where that came from
+-- returns diet table (or nil = unknown, every kind is tried) and a source label
 local function PetDiet()
-    if not GetPetFoodTypes then return nil end
-    local ok, a, b, c, d, e, f = pcall(GetPetFoodTypes)
-    if not ok or not a then return nil end
-    local diet, any = {}, false
-    for _, t in ipairs({ a, b, c, d, e, f }) do
-        local k = t:lower()
-        for kind in pairs(FOOD_WORDS) do
-            if k:find(kind) then diet[kind] = true; any = true end
+    local diet, any, source = {}, false, nil
+    if GetPetFoodTypes then
+        local ok, a, b, c, d, e, f = pcall(GetPetFoodTypes)
+        if ok and a then
+            for _, t in ipairs({ a, b, c, d, e, f }) do
+                local k = tostring(t):lower()
+                for kind in pairs(FOOD_WORDS) do
+                    if k:find(kind) then diet[kind] = true; any = true end
+                end
+            end
+            if any then source = "the game" end
         end
     end
-    return any and diet or nil
+    local fam = PetFamily()
+    if not any and fam and FAMILY_DIET[fam] then
+        for kind in FAMILY_DIET[fam]:gmatch("%a+") do diet[kind] = true; any = true end
+        source = "Kennel's list for " .. fam .. "s"
+    end
+    -- kinds this pet family has refused before (learned in game)
+    local no = fam and KennelDB.refusedKinds and KennelDB.refusedKinds[fam]
+    if any and no then
+        for kind in pairs(no) do diet[kind] = nil end
+    end
+    if not any then return nil, "unknown (every kind is tried; refusals are learned)" end
+    return diet, source
 end
 
 local function PetKey()
@@ -1163,7 +1207,17 @@ local function LearnFromError(msg)
         KennelDB.refused = KennelDB.refused or {}
         KennelDB.refused[key] = KennelDB.refused[key] or {}
         KennelDB.refused[key][lastFeedTry] = true
-        Print("your pet won't eat " .. name .. ". Picking another food.")
+        -- a food whose kind we know: the pet family won't eat that whole kind
+        local kind = autoFood and autoFood.id == lastFeedTry and not autoFood.guessed and autoFood.kind
+        local fam = PetFamily()
+        if kind and fam then
+            KennelDB.refusedKinds = KennelDB.refusedKinds or {}
+            KennelDB.refusedKinds[fam] = KennelDB.refusedKinds[fam] or {}
+            KennelDB.refusedKinds[fam][kind] = true
+            Print("your pet won't eat " .. name .. ", so Kennel will skip all " .. kind .. " for " .. fam .. "s.")
+        else
+            Print("your pet won't eat " .. name .. ". Picking another food.")
+        end
     else
         return
     end
@@ -1768,7 +1822,7 @@ local function BuildOptions()
         function() return KennelDB.lowFood or 5 end,
         function(v) KennelDB.lowFood = v end))
     local forget = MakeButton(f, "Forget refused foods", 140, function()
-        KennelDB.refused, KennelDB.tooLow = nil, nil
+        KennelDB.refused, KennelDB.tooLow, KennelDB.refusedKinds = nil, nil, nil
         foodDirty = true
         Print("forgot every food your pets refused.")
     end)
@@ -1923,8 +1977,12 @@ SlashCmdList["KENNEL"] = function(msg)
         elseif arg == "why" then
             if not UnitExists("pet") then Print("call your pet first, so Kennel can check what it eats.") return end
             Try("food", PickFood)
+            local diet, source = PetDiet()
+            local kinds = {}
+            for k in pairs(diet or {}) do kinds[#kinds + 1] = k end
+            table.sort(kinds)
             Print("pet: " .. tostring(UnitName("pet")) .. " (" .. tostring(PetKey()) .. ", level " .. tostring(UnitLevel("pet"))
-                .. ") eats: " .. tostring(GetPetFoodTypes and table.concat({ pcall(GetPetFoodTypes) }, ", ", 2) or "?"))
+                .. ") eats: " .. (#kinds > 0 and table.concat(kinds, ", ") or "?") .. " | from " .. tostring(source))
             for i, e in ipairs(foodList) do
                 Print("|cff33ff33use|r " .. e.name .. " x" .. e.count .. " (" .. e.kind .. (e.guessed and ", not sure of kind" or "")
                     .. ", item level " .. e.level .. ")" .. (i == 1 and " <- next feed" or ""))
@@ -1934,7 +1992,7 @@ SlashCmdList["KENNEL"] = function(msg)
             end
             if #foodList == 0 and #foodSkips == 0 then Print("no food found in your bags.") end
         elseif arg == "forget" then
-            KennelDB.refused, KennelDB.tooLow = nil, nil
+            KennelDB.refused, KennelDB.tooLow, KennelDB.refusedKinds = nil, nil, nil
             foodDirty = true
             Print("forgot every food your pets refused.")
         else
